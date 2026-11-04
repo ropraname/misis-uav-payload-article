@@ -14,7 +14,6 @@
 *.pdf
 
 /build/
-example/build/*
 dist/
 
 # OS / editor
@@ -23,3 +22,6 @@ dist/
 *~
 .idea/
 .vscode/
+
+# Local preparation notes
+/PZ3_README.txt
