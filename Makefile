@@ -9,10 +9,10 @@ article:
 	$(LATEX) -o build article.tex
 
 # Article sources for Overleaf.
-dist: 
+dist:
 	rm -rf dist
 	mkdir -p dist/misis-article
-	cp misisarticle.cls article.tex README.md LICENSE dist/misis-article/
+	cp misisarticle.cls article.tex supports.png contacts.png rock.png LICENSE dist/misis-article/
 	cd dist && zip -r misis-article.zip misis-article
 	rm -rf dist/misis-article
 
