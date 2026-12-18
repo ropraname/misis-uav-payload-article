@@ -1,4 +1,4 @@
-"""Reproduce the article's contact counts from the accompanying event tables."""
+"""Reproduce positioning errors, contact counts and outcomes from event tables."""
 import argparse
 import csv
 from collections import defaultdict
@@ -165,6 +165,51 @@ def windows(started):
         print(label, "Q / T / Q only / T only:", cells)
 
 
+def positioning(started):
+    """Audit the additional passage analysis on the same starts as the primary endpoint."""
+    for pair in started:
+        q, t = pair["Q"], pair["T"]
+        for field in ("entry", "tolerance_mm", "entry_ok", "entry_error_m",
+                      "left_entry_t", "right_entry_t", "passed"):
+            assert q[field] == t[field]
+        for r in (q, t):
+            peak = max(float(r[side + "_peak_m"]) for side in ("left", "right"))
+            assert 0 <= float(r["entry_error_m"]) <= peak == float(r["peak_error_m"])
+            assert r["passed"] == (float(r["max_over_m"]) <= 1e-10
+                                   and (not r["rail_hit"] or float(r["rail_t"]) > float(r["reach_t"])))
+            assert not r["passed"] or r["entry_ok"]
+
+    for entry, expected in (("straight", (66, 55, 15, 11.3, 21.0)),
+                            ("chamfer", (72, 72, 45, 10.7, 19.3)),
+                            ("all", (138, 127, 60, 11.0, 19.7))):
+        for method in "QT":
+            rows = [g[method] for g in started if entry == "all" or g[method]["entry"] == entry]
+            errors = [round(1000 * median(float(r[k]) for r in rows), 1)
+                      for k in ("entry_error_m", "peak_error_m")]
+            result = len(rows), sum(r["entry_ok"] for r in rows), sum(map(pass_ok, rows)), *errors
+            assert result == expected
+            print(entry, method, "starts / fit at entry / passage / median entry and peak (mm):", result)
+
+    lost = [g for g in started if g["T"]["entry_ok"] and not pass_ok(g["T"])]
+    before_brake = 0
+    for g in lost:
+        for r in (g["Q"], g["T"]):
+            both_entered = max(float(r[k + "_entry_t"]) for k in ("left", "right"))
+            assert r["valid"] and both_entered < float(r["rail_t"]) <= float(r["reach_t"])
+        t = g["T"]
+        # Nominal touch follows the 160 ms ramp and 3 mm at terminal speed.
+        u = float(t["slow"])
+        assert .035 <= u < .10
+        brake = float(t["nominal_touch"]) - .16 - .003 / u
+        assert abs(brake - (.8 - (.16 * (.10 + u) / 2 + .003) / .10)) < 1e-9
+        if float(t["rail_t"]) - float(t["start_t"]) < brake:
+            assert t["rail_t"] == g["Q"]["rail_t"]
+            before_brake += 1
+    assert (len(lost), before_brake) == (67, 57)
+    print("First contact before scheduled braking, among failed passages after entry:",
+          before_brake, "/", len(lost))
+
+
 def timing(started):
     """Keep trials paired: a difference of medians is not a median difference."""
     def durations(r):
@@ -195,6 +240,7 @@ def descent(data):
     high = [g for g in pairs(data, "main") if g["Q"]["geometry"] == "G4"]
     started = [g for g in high if g["Q"]["start_t"]]
     assert len(started) == 138
+    positioning(started)
     windows(started)
     timing(started)
     for m, target in (("Q", (138, (77, 1), 39, 21)), ("T", (138, (77, 10), 56, 24))):

@@ -34,7 +34,9 @@ select("settling.csv", ["stage6/settling.csv"],
        "label block deadline old_success late_success late_hit extended_finish_s")
 select("descent.csv", [f"stage7/{name}.csv" for name in ("main1", "main2", "isaac", "fine", "soft", "hard")],
        "version label block geometry method prefix deadline_s start_t valid passed success clean "
-       "rail_hit rail_t left_seat_t right_seat_t transfer_t approach brief long strict loose saturation_s")
+       "rail_hit rail_t left_seat_t right_seat_t transfer_t approach brief long strict loose saturation_s "
+       "entry tolerance_mm entry_ok left_entry_t right_entry_t entry_error_m "
+       "left_peak_m right_peak_m peak_error_m max_over_m reach_t slow nominal_touch")
 select("rocking.csv", ["stage7/rock_mujoco.csv", "stage7/rock_isaac.csv"],
        "engine geometry angle dt_ms cross_ms settled_s energy_fraction")
 
