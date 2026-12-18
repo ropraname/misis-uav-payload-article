@@ -25,11 +25,31 @@ def phases(rows):
     return len(hits) - late, late
 
 
+def pass_ok(row):
+    return row["valid"] and row["passed"]
+
+
+def early_accept(row):
+    # Only the side-contact history is cut short, not the final hold.
+    return (pass_ok(row) and row["success"]
+            and (not row["rail_hit"] or float(row["rail_t"]) > second(row)))
+
+
 def admission(rows):
     assert len({r["scenario_id"] for r in rows}) == 1024
     groups = {g: [r for r in rows if r["suite"] == g] for g in GROUPS}
     starts = [r for r in rows if r["start_t"]]
     assert len(starts) == 759
+    delayed = {r["label"] for r in groups["level"] if r["valid"] and r["passed"]
+               and not r["success"] and not r["rail_hit"]}
+    extended = read("settling")
+    assert len(extended) == len(delayed) == 49
+    assert delayed == {r["label"] for r in extended}
+    assert not any(r["old_success"] or r["late_hit"] for r in extended)
+    delays = [float(r["extended_finish_s"]) - float(r["deadline"])
+              for r in extended if r["late_success"]]
+    assert len(delays) == 47 and min(delays) > 0 and max(delays) <= 1.5 + 1e-9
+    print("Selected failures resolving with 1.5 s extra:", len(delays), "/", len(delayed))
     chosen = {}
     for method in ("B", "U"):
         def rank(part):
@@ -42,9 +62,33 @@ def admission(rows):
         assert len(keep) == 604
         chosen[method] = {r["scenario_id"] for r in keep}
         pooled = rank(starts)[:len(keep)]
+        first_group = sum(r["suite"] == GROUPS[0] for r in pooled)
+        assert first_group == {"B": 151, "U": 190}[method]
+        print(method, "first group among pooled starts:", first_group)
         print(method, "matched (early, late):", phases(keep), "pooled:", phases(pooled))
+        retained = [r for r in keep if r["suite"] == "level"]
+        retained_failures = sum(r["label"] in delayed for r in retained)
+        assert len(retained) == 93 and retained_failures == {"B": 47, "U": 44}[method]
+        print(method, "selected failures in level:", retained_failures, "/", len(retained))
     assert len(chosen["B"] & chosen["U"]) == 530
     return groups
+
+
+def screening(rows):
+    baseline = {r["scenario_id"]: r for r in rows}
+    variants = read("screening")
+    for method, expected in (("B", (621, 169)), ("U", (609, 155))):
+        # B was replayed only for vetoes. Otherwise it executes the baseline unchanged.
+        replay = {r["scenario_id"]: r for r in variants if r["method"] == method}
+        assert replay.keys() <= baseline.keys()
+        if method == "U":
+            assert replay.keys() == baseline.keys()
+        else:
+            assert all(not r["start_t"] and baseline[i]["start_t"] for i, r in replay.items())
+        records = (baseline | replay).values()
+        counts = sum(bool(r["start_t"]) for r in records), sum(r["rail_hit"] for r in records)
+        assert counts == expected
+        print(method, "fixed threshold (starts, contacts over all assignments):", counts)
 
 
 def pairs(rows, suite):
@@ -70,6 +114,75 @@ def totals(rows):
             sum(r["clean"] for r in rows))
 
 
+def windows(started):
+    """Keep admission, passage and final hold fixed; change only contact monitoring."""
+    assert len({g["Q"]["block"] for g in started}) == 46
+    assert all(pass_ok(g["Q"]) == pass_ok(g["T"]) for g in started)
+    changed = [g for g in started if g["Q"]["clean"] != g["T"]["clean"]]
+    assert (len(changed), len({g["Q"]["block"] for g in changed})) == (13, 11)
+    for m in "QT":
+        rows = [g[m] for g in started]
+        assert all(r["left_seat_t"] and r["right_seat_t"] and r["transfer_t"] for r in rows)
+        assert all(r["rail_hit"] == bool(r["rail_t"]) for r in rows)
+        passed = [r for r in rows if pass_ok(r)]
+        assert len(passed) == 60 and len({r["block"] for r in passed}) == 29
+        assert all(not r["rail_hit"] or float(r["rail_t"]) > second(r) for r in passed)
+        short = [r for r in rows if early_accept(r)]
+        missed = [r for r in short if r["rail_hit"]]
+        assert len(short) - len(missed) == sum(r["clean"] for r in rows)
+        assert all(second(r) < float(r["rail_t"]) < float(r["deadline_s"]) - 1
+                   for r in missed)
+        # Confirmation comes 100 ms after the start of sustained load transfer.
+        unobserved = [r for r in rows if r["rail_hit"]
+                      and float(r["rail_t"]) > float(r["transfer_t"]) + .100 + 1e-9]
+        assert [r["label"] for r in unobserved] == (["minus-047"] if m == "T" else [])
+        assert all((pass_ok(r) and r["success"] and (not r["rail_hit"] or r in unobserved))
+                   == r["clean"] for r in rows)
+        if unobserved:
+            hit = unobserved[0]
+            assert not hit["success"]
+            assert round(1000 * (float(hit["rail_t"]) - float(hit["transfer_t"]))) == 180
+        print(m, "first contacts missed at transfer confirmation:", len(unobserved))
+        counts = (sum(r["success"] for r in rows), len(short), len(short) - len(missed))
+        assert counts == {"Q": (39, 21, 21), "T": (56, 27, 24)}[m]
+        print(m, "stable / plus valid passage and early monitoring / full:", counts)
+        print(m, "late hits after valid passage:", phases(passed)[1], "/", len(passed),
+              "false acceptances:", [r["label"] for r in missed])
+        print(m, "time left at start (s):",
+              sorted({round(float(r["deadline_s"]) - float(r["start_t"]), 3) for r in rows}))
+        assert all(r["rail_t"] == "" or float(r["rail_t"]) <= float(r["deadline_s"]) for r in rows)
+    for label, test, expected in (
+        ("A(tf)", lambda r: r["clean"], (21, 24, 5, 8)),
+        ("contact", lambda r: r["rail_hit"], (78, 87, 0, 9)),
+        ("S", lambda r: r["success"], (39, 56, 8, 25)),
+        ("P", pass_ok, (60, 60, 0, 0)),
+        ("A(t2)", early_accept, (21, 27, 4, 10)),
+    ):
+        outcomes = [(test(g["Q"]), test(g["T"])) for g in started]
+        cells = (sum(q for q, t in outcomes), sum(t for q, t in outcomes),
+                 outcomes.count((True, False)), outcomes.count((False, True)))
+        assert cells == expected
+        print(label, "Q / T / Q only / T only:", cells)
+
+
+def timing(started):
+    """Keep trials paired: a difference of medians is not a median difference."""
+    def durations(r):
+        begin, end = float(r["start_t"]), float(r["deadline_s"])
+        transfer = float(r["transfer_t"])
+        seconds = (second(r) - begin, transfer - second(r), end - transfer - 1)
+        return tuple(round(1000 * x) for x in seconds)
+
+    q, t = ([durations(g[m]) for g in started] for m in "QT")
+    differences = [tuple(y - x for x, y in zip(a, b)) for a, b in zip(q, t)]
+    medians = [tuple(map(median, zip(*rows))) for rows in (q, t, differences)]
+    assert medians == [(767, 38, 276), (786, 232, 50), (20, 193, -212)]
+    longer = sum(loading > approach for approach, loading, _ in differences)
+    assert longer == 120
+    print("Approach, loading, margin (ms); Q, T, paired changes:", medians)
+    print("Loading time increased more than approach time:", longer, "/", len(started))
+
+
 def descent(data):
     for suite in ("main", "isaac", "fine", "soft", "hard"):
         groups = pairs(data, suite)
@@ -82,24 +195,37 @@ def descent(data):
     high = [g for g in pairs(data, "main") if g["Q"]["geometry"] == "G4"]
     started = [g for g in high if g["Q"]["start_t"]]
     assert len(started) == 138
+    windows(started)
+    timing(started)
     for m, target in (("Q", (138, (77, 1), 39, 21)), ("T", (138, (77, 10), 56, 24))):
         assert totals([g[m] for g in started]) == target
         assert all(float(g[m]["saturation_s"]) == 0. for g in started)
+    common = {g["Q"]["label"] for g in started if int(g["Q"]["block"]) < 8}
+    assert len(common) == 18
+    for suite, expected in (("main", ((6, 6), (5, 4))), ("isaac", ((11, 11), (9, 9))),
+                            ("fine", ((2, 2), (3, 3)))):
+        sample = [g for g in pairs(data, suite) if int(g["Q"]["block"]) < 8
+                  and g["Q"]["geometry"] == "G4" and g["Q"]["start_t"]]
+        labels = {g["Q"]["label"] for g in sample}
+        assert labels == (common if suite != "fine" else {x for x in common if x.startswith("level-")})
+        for m, target in zip("QT", expected):
+            rates = sum(early_accept(g[m]) for g in sample), sum(g[m]["clean"] for g in sample)
+            assert rates == target
+            print(suite, len(sample), m, "A(t2) / A(tf):", rates)
     print("first 8 blocks:", {m: totals([g[m] for g in started if int(g[m]["block"]) < 8])
                                for m in "QT"})
     print("first 16 blocks:", {m: totals([g[m] for g in started if "D" in g]) for m in "QTD"})
-    for key in ("clean", "rail_hit", "success", "passed"):
-        delta = [int(g["T"][key]) - int(g["Q"][key]) for g in started]
-        print(key, "T only / Q only:", delta.count(1), delta.count(-1))
     v = [1000 * (float(g["T"]["approach"]) - float(g["Q"]["approach"])) for g in started]
     print("slower:", sum(x < 0 for x in v), "median paired difference (mm/s):", round(median(v), 2))
-    for m in "QT":
+    for m, expected in (("Q", (0, [26, 21, 16])), ("T", (125, [30, 24, 0]))):
         rows = [g[m] for g in started]
         margin = [float(r["deadline_s"]) - float(r["transfer_t"]) - 1 for r in rows]
-        print(m, "remaining (ms):", round(1000 * median(margin)), "under 200 ms:", sum(x < .2 - 1e-9 for x in margin))
-        print(m, "clean by 0.8 / 1.0 / 1.2 s hold:",
-              [sum(r["valid"] and r["passed"] and not r["rail_hit"] and r[k] for r in rows)
-               for k in ("brief", "success", "long")])
+        short = sum(x < .2 - 1e-9 for x in margin)
+        held = [sum(pass_ok(r) and not r["rail_hit"] and r[k] for r in rows)
+                for k in ("brief", "success", "long")]
+        assert (short, held) == expected
+        print(m, "under 200 ms:", short)
+        print(m, "clean by 0.8 / 1.0 / 1.2 s hold:", held)
     extra = [g["T"] for g in started if g["T"]["rail_hit"] and not g["Q"]["rail_hit"]]
     assert len(extra) == 9
     for r in extra:
@@ -148,11 +274,19 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--intervals", action="store_true", help="also reproduce the bootstrap with NumPy")
     args = parser.parse_args()
-    groups = admission(read("admission"))
+    rows = read("admission")
+    groups = admission(rows)
+    screening(rows)
     print("N, (early, late), stable, clean")
     high, _ = descent(read("descent"))
     if args.intervals:
         intervals(groups, high)
+    rocking = {}
     for r in read("rocking"):
         if r["dt_ms"] == "2.0" and r["angle"] == "1.0":
-            print(r["engine"], r["geometry"], "settled (ms):", round(float(r["settled_s"]) * 1000))
+            key = r["engine"], r["geometry"]
+            rocking[key] = round(float(r["cross_ms"]), 1), round(float(r["settled_s"]) * 1000)
+            print(*key, "first crossing / settled (ms):", rocking[key])
+    assert len(rocking) == 4
+    assert rocking["mujoco", "G4"] == (54.4, 938) and rocking["isaac", "G4"] == (53.5, 330)
+    assert rocking["mujoco", "G0"][1] == 70 and rocking["isaac", "G0"][1] == 38

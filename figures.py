@@ -14,25 +14,32 @@ def chronology():
     records = [g["T"] for g in pairs(read("descent"), "main")
                if g["T"]["geometry"]=="G4" and g["T"]["rail_hit"] and not g["Q"]["rail_hit"]]
     records.sort(key=lambda r: float(r["rail_t"]) - second(r))
-    fig,ax = plt.subplots(figsize=(3.42,2.38))
-    fig.subplots_adjust(left=.245, bottom=.205, right=.985, top=.855)
+    fig,ax = plt.subplots(figsize=(3.42,2.58))
+    fig.subplots_adjust(left=.23, bottom=.18, right=.96, top=.815)
     labels = []
     for i,r in enumerate(records):
         a,b = [round(1000*(float(r[k])-second(r))) for k in ("rail_t","transfer_t")]
-        ax.plot([a,b],[i,i],color="#75828a",lw=.85)
-        ax.plot(a,i,"o",ms=4,color=accent,label="Касание борта" if not i else None)
-        ax.plot(b,i,"s",ms=4,mfc="white",mec=ink,mew=1,label="Передача веса" if not i else None)
+        end = round(1000*(float(r["deadline_s"])-1.-second(r)))
+        # A filled circle flags a contact missed by the two separate checks.
+        missed = r["valid"] and r["passed"] and r["success"]
+        ax.hlines(i,0,end,color="#929fa6",lw=.75)
+        ax.plot(end,i,"|",ms=6,color=ink,label="Начало выдержки" if not i else None)
+        ax.plot(a,i,"o",ms=4.2,mfc=accent if missed else "white",mec=accent,mew=1)
+        ax.plot(b,i,"s",ms=3.8,mfc="white",mec=ink,mew=.9,label="Передача веса" if not i else None)
         tilt = {"level":"0","plus":"+3","minus":"−3"}[r["label"].split("-")[0]]
         labels.append(f'{int(r["block"]):02d}, {tilt}°')
     ax.set_yticks(range(len(labels)),labels)
-    ax.set(xlim=(0,340),ylim=(8.6,-.6),xticks=range(0,331,50))
+    ax.plot([],[],"o",ms=4.2,mfc="white",mec=accent,label="Касание, отказ")
+    ax.plot([],[],"o",ms=4.2,color=accent,label="Касание, ложный зачёт")
+    ax.set(xlim=(0,370),ylim=(len(records)-.4,-.6),xticks=range(0,351,50))
     ax.set_xlabel("Время после второй реакции, мс",labelpad=3)
     ax.grid(axis="x",lw=.4,color="#c2c7ca")
     ax.set_axisbelow(True)
     ax.tick_params(axis="y",length=0,pad=4)
     ax.tick_params(axis="x",length=2,pad=2)
     ax.spines[["right","top"]].set_visible(False)
-    fig.legend(frameon=False,ncol=2,loc="upper center",fontsize=7.6,handlelength=1,handletextpad=.35,columnspacing=1.2)
+    fig.legend(frameon=False,ncol=2,loc="upper center",fontsize=7.5,handlelength=1,
+               handletextpad=.35,columnspacing=1.2,borderaxespad=.12)
     fig.savefig(ROOT/"contacts.png",dpi=420)
 
 

@@ -27,7 +27,11 @@ features = ("x_margin x_early x_slack x_taper x_depth x_span x_delay x_gap "
 select("development.csv", ["stage6/development.csv"],
        "scenario_id suite start_t rail_hit " + features, {"Q"})
 select("admission.csv", ["stage6/mujoco.csv"],
-       "scenario_id suite block start_t risk_B risk_U rail_hit rail_t left_seat_t right_seat_t " + features, {"Q"})
+       "scenario_id suite block label start_t risk_B risk_U valid passed success "
+       "rail_hit rail_t left_seat_t right_seat_t " + features, {"Q"})
+select("screening.csv", ["stage6/mujoco.csv"], "scenario_id method start_t rail_hit", {"B", "U"})
+select("settling.csv", ["stage6/settling.csv"],
+       "label block deadline old_success late_success late_hit extended_finish_s")
 select("descent.csv", [f"stage7/{name}.csv" for name in ("main1", "main2", "isaac", "fine", "soft", "hard")],
        "version label block geometry method prefix deadline_s start_t valid passed success clean "
        "rail_hit rail_t left_seat_t right_seat_t transfer_t approach brief long strict loose saturation_s")
