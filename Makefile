@@ -12,7 +12,7 @@ article:
 dist:
 	rm -rf dist
 	mkdir -p dist/misis-article
-	cp misisarticle.cls article.tex supports.png contacts.png rock.png LICENSE dist/misis-article/
+	cp misisarticle.cls article.tex lab.png close.png supports.png contacts.png rock.png LICENSE LICENSE-ARL CREDITS.md dist/misis-article/
 	cd dist && zip -r misis-article.zip misis-article
 	rm -rf dist/misis-article
 
