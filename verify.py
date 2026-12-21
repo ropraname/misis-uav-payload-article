@@ -179,6 +179,12 @@ def positioning(started):
                                    and (not r["rail_hit"] or float(r["rail_t"]) > float(r["reach_t"])))
             assert not r["passed"] or r["entry_ok"]
 
+    # Equal pass/fail outcomes do not imply equal unrounded peak errors.
+    different = sum(float(g["Q"]["peak_error_m"]) != float(g["T"]["peak_error_m"])
+                    for g in started)
+    assert different == 32
+    print("Pairs with different unrounded peak errors:", different, "/", len(started))
+
     for entry, expected in (("straight", (66, 55, 15, 11.3, 21.0)),
                             ("chamfer", (72, 72, 45, 10.7, 19.3)),
                             ("all", (138, 127, 60, 11.0, 19.7))):
@@ -260,7 +266,14 @@ def descent(data):
             print(suite, len(sample), m, "A(t2) / A(tf):", rates)
     print("first 8 blocks:", {m: totals([g[m] for g in started if int(g[m]["block"]) < 8])
                                for m in "QT"})
-    print("first 16 blocks:", {m: totals([g[m] for g in started if "D" in g]) for m in "QTD"})
+    unloading = [g for g in started if "D" in g]
+    assert len(unloading) == 42 and all(int(g["Q"]["block"]) < 16 for g in unloading)
+    for g in unloading:
+        for field in ("slow", "nominal_touch", "rail_hit", "rail_t"):
+            assert g["T"][field] == g["D"][field], (g["T"]["label"], field)
+    counts = {m: totals([g[m] for g in unloading]) for m in "QTD"}
+    assert counts["T"][2] == 14 and counts["D"][2] == 5
+    print("first 16 blocks:", counts)
     v = [1000 * (float(g["T"]["approach"]) - float(g["Q"]["approach"])) for g in started]
     print("slower:", sum(x < 0 for x in v), "median paired difference (mm/s):", round(median(v), 2))
     for m, expected in (("Q", (0, [26, 21, 16])), ("T", (125, [30, 24, 0]))):
@@ -274,6 +287,10 @@ def descent(data):
         print(m, "clean by 0.8 / 1.0 / 1.2 s hold:", held)
     extra = [g["T"] for g in started if g["T"]["rail_hit"] and not g["Q"]["rail_hit"]]
     assert len(extra) == 9
+    before_transfer = sum(second(r) < float(r["rail_t"]) < float(r["transfer_t"])
+                          for r in extra)
+    assert before_transfer == 8
+    print("T-only first contacts between second reaction and transfer:", before_transfer, "/", len(extra))
     for r in extra:
         print(r["label"], "rail / loading relative to second reaction (ms):",
               [round(1000 * (float(r[k]) - second(r))) for k in ("rail_t", "transfer_t")])
@@ -328,7 +345,10 @@ if __name__ == "__main__":
     if args.intervals:
         intervals(groups, high)
     rocking = {}
+    crossing = {}
     for r in read("rocking"):
+        if r["geometry"] == "G4" and r["angle"] == "1.0":
+            crossing[r["engine"], float(r["dt_ms"])] = float(r["cross_ms"])
         if r["dt_ms"] == "2.0" and r["angle"] == "1.0":
             key = r["engine"], r["geometry"]
             rocking[key] = round(float(r["cross_ms"]), 1), round(float(r["settled_s"]) * 1000)
@@ -336,3 +356,7 @@ if __name__ == "__main__":
     assert len(rocking) == 4
     assert rocking["mujoco", "G4"] == (54.4, 938) and rocking["isaac", "G4"] == (53.5, 330)
     assert rocking["mujoco", "G0"][1] == 70 and rocking["isaac", "G0"][1] == 38
+    for step, expected in ((2, 1.76), (1, 3.52), (0.5, 7.45)):
+        earlier = 100 * (1 - crossing["isaac", step] / crossing["mujoco", step])
+        assert round(earlier, 2) == expected
+        print(f"G4, 1 degree, step {step} ms: Isaac Sim first crossing {earlier:.2f}% earlier than MuJoCo")
